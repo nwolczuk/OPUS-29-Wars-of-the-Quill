@@ -64,9 +64,6 @@ const LM_COL = {
   RECIPIENT_CERTAINTY: 15,
   ORIGIN_NAME: 16,
   ORIGIN_ID: 17,
-  // Uwaga: od wersji z kolumnami origin_place_as_marked / destination_place_as_marked
-  // (dodanymi 18 i 22) DEST_NAME/DEST_ID przesunely sie o 1 w prawo wzgledem
-  // poprzedniego ukladu.
   DEST_NAME: 20,
   DEST_ID: 21,
   LANGUAGES: 24,
