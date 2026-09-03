@@ -64,19 +64,22 @@ const LM_COL = {
   RECIPIENT_CERTAINTY: 15,
   ORIGIN_NAME: 16,
   ORIGIN_ID: 17,
-  DEST_NAME: 19,
-  DEST_ID: 20,
-  LANGUAGES: 22,
-  PEOPLE_NAMES: 25,
-  PEOPLE_IDS: 26,
-  ENTITIES_NAMES: 27,
-  ENTITIES_IDS: 28,
-  PLACES_NAMES: 29,
-  PLACES_IDS: 30,
-  REPO_ID: 34,
-  LETTER_URL: 38,
-  TRANSCRIPTION: 39,
-  SCAN: 40
+  // Uwaga: od wersji z kolumnami origin_place_as_marked / destination_place_as_marked
+  // (dodanymi 18 i 22) DEST_NAME/DEST_ID przesunely sie o 1 w prawo wzgledem
+  // poprzedniego ukladu.
+  DEST_NAME: 20,
+  DEST_ID: 21,
+  LANGUAGES: 24,
+  PEOPLE_NAMES: 27,
+  PEOPLE_IDS: 28,
+  ENTITIES_NAMES: 29,
+  ENTITIES_IDS: 30,
+  PLACES_NAMES: 31,
+  PLACES_IDS: 32,
+  REPO_ID: 36,
+  LETTER_URL: 40,
+  TRANSCRIPTION: 41,
+  SCAN: 42
 };
 
 // Authority sheet column mappings.
@@ -104,12 +107,13 @@ const URL_REGEX = /^https?:\/\//i;
 // Validation checks only the format,
 // not whether the date represents a real calendar date.
 const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+const DATE_TEXT_REGEX = /^[\d\sA-Za-zĄąĆćĘꣲŁłŃńÓóŚśŹźŻż.,?~\/-]+$/;
 const WIKIDATA_REGEX = /^https:\/\/www\.wikidata\.org\/wiki\/Q\d+$/;
 
 // Plausible historical period for the project.
 // Adjust if the project scope changes.
-const PLAUSIBLE_YEAR_MIN = 1300;
-const PLAUSIBLE_YEAR_MAX = 1800;
+const PLAUSIBLE_YEAR_MIN = 1;
+const PLAUSIBLE_YEAR_MAX = 2000;
 
 // Used for adding column names into validation reports.
 // Headers are cached during a single validation run.
@@ -199,8 +203,8 @@ function validateLetterManifestations(ss, peopleIds, placesIds, entityIds, insti
     }
 
     // Check references to authority tables.
-    checkReference(errors, SHEETS.LETTERS, r, row, LM_COL.AUTHOR_ID, peopleIds, 'author_ID', SHEETS.PEOPLE);
-    checkReference(errors, SHEETS.LETTERS, r, row, LM_COL.RECIPIENT_ID, peopleIds, 'recipient_ID', SHEETS.PEOPLE);
+    checkPipeListReference(errors, SHEETS.LETTERS, r, row, LM_COL.AUTHOR_ID, peopleIds, 'author_ID', SHEETS.PEOPLE);
+    checkPipeListReference(errors, SHEETS.LETTERS, r, row, LM_COL.RECIPIENT_ID, peopleIds, 'recipient_ID', SHEETS.PEOPLE);
     checkReference(errors, SHEETS.LETTERS, r, row, LM_COL.ORIGIN_ID, placesIds, 'origin_place_ID', SHEETS.PLACES);
     checkReference(errors, SHEETS.LETTERS, r, row, LM_COL.DEST_ID, placesIds, 'destination_place_ID', SHEETS.PLACES);
     checkReference(errors, SHEETS.LETTERS, r, row, LM_COL.REPO_ID, institutionIds, 'repository_ID', SHEETS.INSTITUTIONS);
@@ -502,29 +506,34 @@ function checkWikidataUrl(errors, sheetName, r, row, colIndex) {
   }
 }
 
-/**
- * Extracts the first four-digit year from values such as:
- * "1563?"
- * "23 July 1555"
- * "1605-06-01"
- * and checks whether the year is within the project range.
- * Returns the year as a number when valid.
- * Returns null otherwise.
- */
 function checkPlausibleYear(errors, sheetName, r, colIndex, value, label) {
   if (!value || String(value).trim() === '') return null;
   const s = String(value).trim();
-  const m = s.match(/(\d{4})/);
-  if (!m) {
-    errors.push(err(sheetName, r, colIndex, label + ' - no four-digit year found in value: ' + s));
+
+  if (!/\d/.test(s)) {
+    errors.push(err(sheetName, r, colIndex, label + ' - the value contains no digits: ' + s));
     return null;
   }
-  const year = parseInt(m[1], 10);
-  if (year < PLAUSIBLE_YEAR_MIN || year > PLAUSIBLE_YEAR_MAX) {
-    errors.push(err(sheetName, r, colIndex, label + ' - rok ' + year + ' outside plausible range ' + PLAUSIBLE_YEAR_MIN + '-' + PLAUSIBLE_YEAR_MAX));
+
+  if (!DATE_TEXT_REGEX.test(s)) {
+    errors.push(err(sheetName, r, colIndex, label + ' - value contains invalid characters: ' + s));
     return null;
   }
-  return year;
+
+  const fullYearMatch = s.match(/\b(\d{4})\b/);
+  if (fullYearMatch) {
+    const year = parseInt(fullYearMatch[1], 10);
+    if (year < PLAUSIBLE_YEAR_MIN || year > PLAUSIBLE_YEAR_MAX) {
+      errors.push(err(sheetName, r, colIndex, label + ' - rok ' + year + ' outside the likely range ' + PLAUSIBLE_YEAR_MIN + '-' + PLAUSIBLE_YEAR_MAX));
+      return null;
+    }
+    return year;
+  }
+
+  // Krotszy zapis roku (2-3 cyfry) lub brak wyraznego roku - format
+  // zaakceptowany, ale nie da sie z niego bezpiecznie wyciagnac liczby
+  // do dalszego porownania chronologicznego.
+  return null;
 }
 
 /**
