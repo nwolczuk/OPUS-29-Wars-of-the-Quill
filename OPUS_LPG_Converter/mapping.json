@@ -1,0 +1,360 @@
+{
+  "version": "1.1",
+  "excluded_worksheets": [],
+  "sheets": {
+    "Letter manifestations": {
+      "code": "letter",
+      "kind": "entity",
+      "labels": [
+        "LetterManifestation"
+      ],
+      "id_field": "letter_manifestation_ID",
+      "required": [
+        "letter_manifestation_ID",
+        "author_ID",
+        "recipient_ID",
+        "origin_place_ID",
+        "destination_place_ID",
+        "people_mentioned_IDs",
+        "political_entities_mentioned_IDs",
+        "places_mentioned_IDs",
+        "repository_ID"
+      ],
+      "relations": [
+        {
+          "field": "author_ID",
+          "label": "AUTHOR",
+          "targets": [
+            "People"
+          ],
+          "multiple": true,
+          "properties": [
+            "author_name",
+            "author_as_marked",
+            "author_certainty"
+          ],
+          "reverse": false
+        },
+        {
+          "field": "recipient_ID",
+          "label": "RECIPIENT",
+          "targets": [
+            "People",
+            "Political entities"
+          ],
+          "multiple": true,
+          "properties": [
+            "recipient_name",
+            "recipient_as_marked",
+            "recipient_certainty"
+          ],
+          "reverse": false
+        },
+        {
+          "field": "origin_place_ID",
+          "label": "LOCATION_CREATED",
+          "targets": [
+            "Places"
+          ],
+          "multiple": true,
+          "properties": [
+            "origin_place_name",
+            "origin_place_as_marked",
+            "origin_place_certainty"
+          ],
+          "reverse": false
+        },
+        {
+          "field": "destination_place_ID",
+          "label": "DESTINATION",
+          "targets": [
+            "Places"
+          ],
+          "multiple": true,
+          "properties": [
+            "destination_place_name",
+            "destination_place_as_marked",
+            "destination_place_certainty"
+          ],
+          "reverse": false
+        },
+        {
+          "field": "people_mentioned_IDs",
+          "label": "MENTIONS",
+          "targets": [
+            "People"
+          ],
+          "multiple": true,
+          "properties": [],
+          "reverse": false
+        },
+        {
+          "field": "political_entities_mentioned_IDs",
+          "label": "MENTIONS",
+          "targets": [
+            "Political entities"
+          ],
+          "multiple": true,
+          "properties": [],
+          "reverse": false
+        },
+        {
+          "field": "places_mentioned_IDs",
+          "label": "MENTIONS",
+          "targets": [
+            "Places"
+          ],
+          "multiple": true,
+          "properties": [],
+          "reverse": false
+        },
+        {
+          "field": "repository_ID",
+          "label": "HELD_BY",
+          "targets": [
+            "Institutions"
+          ],
+          "multiple": true,
+          "properties": [
+            "repository_name"
+          ],
+          "reverse": false
+        }
+      ],
+      "concept_fields": [
+        "keywords_manual",
+        "keywords_aggregated"
+      ],
+      "excluded_columns": [
+        "transcription",
+        "scan",
+        "notes",
+        "date_of_letter_OLD",
+        "is_completed",
+        "project_person",
+        "is_checked",
+        "for Barcelona"
+      ]
+    },
+    "People": {
+      "code": "person",
+      "kind": "entity",
+      "labels": [
+        "Person"
+      ],
+      "id_field": "person_ID",
+      "required": [
+        "person_ID",
+        "birthplace_id",
+        "deathplace_id"
+      ],
+      "relations": [
+        {
+          "field": "birthplace_id",
+          "label": "BIRTH_PLACE",
+          "targets": [
+            "Places"
+          ],
+          "multiple": true,
+          "properties": [
+            "birthplace_name"
+          ],
+          "reverse": false
+        },
+        {
+          "field": "deathplace_id",
+          "label": "DEATH_PLACE",
+          "targets": [
+            "Places"
+          ],
+          "multiple": true,
+          "properties": [
+            "deathplace_name"
+          ],
+          "reverse": false
+        }
+      ]
+    },
+    "Political entities": {
+      "code": "political",
+      "kind": "entity",
+      "labels": [
+        "PoliticalEntity"
+      ],
+      "id_field": "political_entity_ID",
+      "required": [
+        "political_entity_ID"
+      ],
+      "relations": [],
+      "deferred_fields": [
+        "founder_id",
+        "successor_id"
+      ]
+    },
+    "Places": {
+      "code": "place",
+      "kind": "entity",
+      "labels": [
+        "Place"
+      ],
+      "id_field": "place_ID",
+      "required": [
+        "place_ID"
+      ],
+      "relations": []
+    },
+    "Institutions": {
+      "code": "institution",
+      "kind": "entity",
+      "labels": [
+        "Institution"
+      ],
+      "id_field": "institution_ID",
+      "required": [
+        "institution_ID",
+        "location_ID"
+      ],
+      "relations": [
+        {
+          "field": "location_ID",
+          "label": "LOCATED_IN",
+          "targets": [
+            "Places"
+          ],
+          "multiple": true,
+          "properties": [],
+          "reverse": false
+        }
+      ]
+    },
+    "Letter aggregations": {
+      "code": "aggregation",
+      "kind": "aggregation",
+      "labels": [
+        "LetterAggregation"
+      ],
+      "id_field": "letter_aggregation_id",
+      "required": [
+        "letter_aggregation_id",
+        "letter_manifestation_ID"
+      ],
+      "relations": [
+        {
+          "field": "letter_manifestation_ID",
+          "label": "HAS_MANIFESTATION",
+          "targets": [
+            "Letter manifestations"
+          ],
+          "multiple": true,
+          "properties": [],
+          "reverse": false
+        }
+      ]
+    },
+    "People Forms": {
+      "code": "person-form",
+      "kind": "form",
+      "labels": [
+        "Mention",
+        "PersonForm"
+      ],
+      "required": [
+        "letter_manifestation_ID",
+        "person_ID",
+        "person_name_form"
+      ],
+      "relations": [
+        {
+          "field": "letter_manifestation_ID",
+          "label": "HAS_MENTION",
+          "targets": [
+            "Letter manifestations"
+          ],
+          "multiple": false,
+          "properties": [],
+          "reverse": true
+        },
+        {
+          "field": "person_ID",
+          "label": "REFERS_TO",
+          "targets": [
+            "People"
+          ],
+          "multiple": true,
+          "properties": [],
+          "reverse": false
+        }
+      ]
+    },
+    "Political entities Forms": {
+      "code": "political-form",
+      "kind": "form",
+      "labels": [
+        "Mention",
+        "PoliticalEntityForm"
+      ],
+      "required": [
+        "letter_manifestation_ID",
+        "political_entity_ID",
+        "political_entity_name_form"
+      ],
+      "relations": [
+        {
+          "field": "letter_manifestation_ID",
+          "label": "HAS_MENTION",
+          "targets": [
+            "Letter manifestations"
+          ],
+          "multiple": false,
+          "properties": [],
+          "reverse": true
+        },
+        {
+          "field": "political_entity_ID",
+          "label": "REFERS_TO",
+          "targets": [
+            "Political entities"
+          ],
+          "multiple": true,
+          "properties": [],
+          "reverse": false
+        }
+      ]
+    },
+    "Places Forms": {
+      "code": "place-form",
+      "kind": "form",
+      "labels": [
+        "Mention",
+        "PlaceForm"
+      ],
+      "required": [
+        "letter_manifestation_ID",
+        "place_ID",
+        "place_name_form"
+      ],
+      "relations": [
+        {
+          "field": "letter_manifestation_ID",
+          "label": "HAS_MENTION",
+          "targets": [
+            "Letter manifestations"
+          ],
+          "multiple": false,
+          "properties": [],
+          "reverse": true
+        },
+        {
+          "field": "place_ID",
+          "label": "REFERS_TO",
+          "targets": [
+            "Places"
+          ],
+          "multiple": true,
+          "properties": [],
+          "reverse": false
+        }
+      ]
+    }
+  }
+}
