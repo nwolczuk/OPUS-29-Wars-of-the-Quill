@@ -1,602 +1,342 @@
 /**
- * OPUS – Data validation system for Google Sheets:
- * Main sheet "Letter manifestations" and authority sheets:
- * People, Places, Political entities, Institutions,
- * including relation tables *_Forms.
- *
- * INSTALLATION:
- * 1. Open Google Sheets.
- * 2. Go to Extensions -> Apps Script.
- * 3. Replace the default Code.gs content with this script.
- * 4. Save and refresh the spreadsheet.
- * 5. A new menu "OPUS - Validation" will appear.
- * 6. On first execution Google will request authorization.
- *
- * OPERATION:
- * The script does not modify existing data or cell formatting.
- * It does not add colors, comments, or notes.
- *
- * The only output generated is the "Validation report" sheet,
- * which is created or overwritten during every execution and moved
- * to the last position in the spreadsheet.
- *
- * Each validation error contains:
- * - sheet name,
- * - row number,
- * - column number,
- * - column name taken from the header row,
- * - problem description,
- * - validation timestamp.
- *
- * If sheet names differ from those defined below in SHEETS,
- * update them only in this configuration object.
+ * OPUS – Google Sheets data validation report (revised for OPUS_data_model).
+ * Install in Extensions > Apps Script, save and reload the spreadsheet.
+ * Menu: OPUS - Validation > Run full validation.
+ * Only the Validation report sheet is created/overwritten; source sheets are read-only.
+ * Header row = 1. Column numbers in the report are 1-based.
+ * STRUCTURE: schema problem; WARNING: incomplete or ambiguous data; otherwise error.
+ * Exclusions below apply ONLY to Letter manifestations, not authority tables.
  */
-
 const SHEETS = {
-  LETTERS: 'Letter manifestations',
-  PEOPLE: 'People',
-  PLACES: 'Places',
-  ENTITIES: 'Political entities',
-  INSTITUTIONS: 'Institutions',
-  PEOPLE_FORMS: 'People Forms',
-  PLACES_FORMS: 'Places Forms',
-  ENTITIES_FORMS: 'Political entities Forms',
-  AGGREGATIONS: 'Letter aggregations',
+  LETTERS: 'Letter manifestations', PEOPLE: 'People', PLACES: 'Places',
+  ENTITIES: 'Political entities', INSTITUTIONS: 'Institutions',
+  PEOPLE_FORMS: 'People Forms', PLACES_FORMS: 'Places Forms',
+  ENTITIES_FORMS: 'Political entities Forms', AGGREGATIONS: 'Letter aggregations',
   REPORT: 'Validation report'
 };
-
-// Main sheet column mapping.
-// Column numbers correspond to the current spreadsheet structure.
-// Update these values if columns are added or removed.
-const LM_COL = {
-  ID: 1,
-  ENTRY_TYPE: 2,
-  COLLECTION: 3,
-  MEDIUM_TYPE: 4,
-  DATE: 5,
-  DATE_CERTAINTY: 6,
-  DATE_AS_MARKED: 7,
-  AUTHOR_NAME: 8,
-  AUTHOR_ID: 9,
-  AUTHOR_CERTAINTY: 11,
-  RECIPIENT_NAME: 12,
-  RECIPIENT_ID: 13,
-  RECIPIENT_CERTAINTY: 15,
-  ORIGIN_NAME: 16,
-  ORIGIN_ID: 17,
-  DEST_NAME: 20,
-  DEST_ID: 21,
-  LANGUAGES: 24,
-  PEOPLE_NAMES: 27,
-  PEOPLE_IDS: 28,
-  ENTITIES_NAMES: 29,
-  ENTITIES_IDS: 30,
-  PLACES_NAMES: 31,
-  PLACES_IDS: 32,
-  REPO_ID: 36,
-  LETTER_URL: 40,
-  TRANSCRIPTION: 41,
-  SCAN: 42
-};
-
-// Authority sheet column mappings.
-const PEOPLE_COL = {
-  ID: 1, NAME: 2, WIKIDATA: 3, BIRTHDATE: 4, DEATHDATE: 5,
-  BIRTHPLACE_ID: 6, DEATHPLACE_ID: 8
-};
-const PLACES_COL = {
-  ID: 1, NAME: 2, WIKIDATA: 3, LAT: 4, LON: 5
-};
-const ENTITIES_COL = {
-  ID: 1, NAME: 2, WIKIDATA: 3, START_DATE: 4, END_DATE: 5,
-  FOUNDER_ID: 6, SUCCESSOR_ID: 8, OLD_PERSON_ID: 11
-};
-const INSTITUTIONS_COL = {
-  ID: 1, NAME: 2, TYPE: 3, WIKIDATA: 4, LOCATION_ID: 5
-};
-
+const LM_EXCLUDED = [
+  'keywords_manual', 'keywords_aggregated', 'repository_name', 'repository_ID',
+  'shelfmark', 'shelfmark_for_original', 'print_information', 'letter_url',
+  'transcription', 'scan', 'notes', 'date_of_letter_OLD', 'is_completed',
+  'project_person', 'is_checked', 'Ready for EMLO'
+];
 const ALLOWED_LANGUAGES = ['English', 'Latin', 'Italian'];
-const URL_REGEX = /^https?:\/\//i;
-// Project date format:
-// YYYY-MM-DD
-// Month/day can be "00" when unknown,
-// e.g. "1677-00-00".
-// Validation checks only the format,
-// not whether the date represents a real calendar date.
-const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
-const DATE_TEXT_REGEX = /^[\d\sA-Za-zĄąĆćĘꣲŁłŃńÓóŚśŹźŻż.,?~\/-]+$/;
+const ALLOWED_CERTAINTY = ['inferred', 'approximate', 'uncertain', 'certain'];
+const ALLOWED_DOCUMENT_TYPES = ['manuscript', 'print', 'digital'];
+// Keep the original authority-table year bounds. Letter dates use calendar checks.
+const PLAUSIBLE_YEAR_MIN = 1, PLAUSIBLE_YEAR_MAX = 2000;
 const WIKIDATA_REGEX = /^https:\/\/www\.wikidata\.org\/wiki\/Q\d+$/;
-
-// Plausible historical period for the project.
-// Adjust if the project scope changes.
-const PLAUSIBLE_YEAR_MIN = 1;
-const PLAUSIBLE_YEAR_MAX = 2000;
-
-// Used for adding column names into validation reports.
-// Headers are cached during a single validation run.
-
-let ACTIVE_SS = null;
-let HEADER_CACHE = {};
-
-// ---------------------------------------------------------------------------
-// MENU
-// ---------------------------------------------------------------------------
+const DATE_TEXT_REGEX = /^[\p{L}\p{M}\d\s.,?~\/–—-]+$/u;
 
 function onOpen() {
-  SpreadsheetApp.getUi()
-    .createMenu('OPUS - Validation')
-    .addItem('Run full validation', 'runFullValidation')
-    .addToUi();
+  SpreadsheetApp.getUi().createMenu('OPUS - Validation')
+    .addItem('Run full validation', 'runFullValidation').addToUi();
 }
-
-// ---------------------------------------------------------------------------
-// FULL VALIDATION PROCESS
-// ---------------------------------------------------------------------------
-
 function runFullValidation() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  ACTIVE_SS = ss;
-  HEADER_CACHE = {};
-  const errors = [];
-
-  const peopleIds = getIdSet(ss, SHEETS.PEOPLE, 1);
-  const placesIds = getIdSet(ss, SHEETS.PLACES, 1);
-  const entityIds = getIdSet(ss, SHEETS.ENTITIES, 1);
-  const institutionIds = getIdSet(ss, SHEETS.INSTITUTIONS, 1);
-
-  // Validate main letter manifestation table.
-  errors.push(...validateLetterManifestations(ss, peopleIds, placesIds, entityIds, institutionIds));
-
-  // Validate authority tables.
-  errors.push(...validateDictionaryIds(ss, SHEETS.PEOPLE));
-  errors.push(...validateDictionaryIds(ss, SHEETS.PLACES));
-  errors.push(...validateDictionaryIds(ss, SHEETS.ENTITIES));
-  errors.push(...validateDictionaryIds(ss, SHEETS.INSTITUTIONS));
-
-  errors.push(...validatePeopleDetails(ss, placesIds));
-  errors.push(...validatePlacesDetails(ss));
-  errors.push(...validateEntitiesDetails(ss, peopleIds));
-  errors.push(...validateInstitutionsDetails(ss, placesIds));
-
-  // Validate relation tables.
-  errors.push(...validateFormsSheet(ss, SHEETS.PEOPLE_FORMS, peopleIds, SHEETS.PEOPLE, 2));
-  errors.push(...validateFormsSheet(ss, SHEETS.PLACES_FORMS, placesIds, SHEETS.PLACES, 2));
-  errors.push(...validateFormsSheet(ss, SHEETS.ENTITIES_FORMS, entityIds, SHEETS.ENTITIES, 2));
-
-  writeReport(ss, errors);
-
-  SpreadsheetApp.getUi().alert(
-    errors.length === 0
-      ? 'Validation completed - no errors found.'
-      : 'Validation completed - ' + errors.length + ' issue(s) found. Details are available in "' + SHEETS.REPORT + '".'
-  );
+  const result = collectValidationIssues(ss);
+  writeReport(ss, result);
+  SpreadsheetApp.getUi().alert(result.length === 0
+    ? 'Validation completed - no issues found.'
+    : 'Validation completed - ' + result.length + ' issue(s) found. See "' + SHEETS.REPORT + '".');
 }
 
-// ---------------------------------------------------------------------------
-// MAIN SHEET: Letter manifestations
-// ---------------------------------------------------------------------------
-
-function validateLetterManifestations(ss, peopleIds, placesIds, entityIds, institutionIds) {
-  const sheet = ss.getSheetByName(SHEETS.LETTERS);
-  if (!sheet) return [];
-  const lastRow = sheet.getLastRow();
-  if (lastRow < 2) return [];
-
-  const data = sheet.getRange(2, 1, lastRow - 1, sheet.getLastColumn()).getValues();
-  const errors = [];
-  const seenIds = {};
-
-  data.forEach((row, i) => {
-    const r = i + 2; // row number
-    const id = row[LM_COL.ID - 1];
-
-    if (!id || String(id).trim() === '') {
-      errors.push(err(SHEETS.LETTERS, r, LM_COL.ID, 'Missing letter_manifestation_ID'));
-    } else {
-      if (seenIds[id]) {
-        errors.push(err(SHEETS.LETTERS, r, LM_COL.ID, 'Duplicate ID (also found in row ' + seenIds[id] + ')'));
-      }
-      seenIds[id] = r;
-    }
-
-    // Check references to authority tables.
-    checkPipeListReference(errors, SHEETS.LETTERS, r, row, LM_COL.AUTHOR_ID, peopleIds, 'author_ID', SHEETS.PEOPLE);
-    checkPipeListReference(errors, SHEETS.LETTERS, r, row, LM_COL.RECIPIENT_ID, peopleIds, 'recipient_ID', SHEETS.PEOPLE);
-    checkReference(errors, SHEETS.LETTERS, r, row, LM_COL.ORIGIN_ID, placesIds, 'origin_place_ID', SHEETS.PLACES);
-    checkReference(errors, SHEETS.LETTERS, r, row, LM_COL.DEST_ID, placesIds, 'destination_place_ID', SHEETS.PLACES);
-    checkReference(errors, SHEETS.LETTERS, r, row, LM_COL.REPO_ID, institutionIds, 'repository_ID', SHEETS.INSTITUTIONS);
-
-    // Check consistency between names and IDs.
-    checkPipeListReference(errors, SHEETS.LETTERS, r, row, LM_COL.PEOPLE_IDS, peopleIds, 'people_mentioned_IDs', SHEETS.PEOPLE);
-    checkPipeListReference(errors, SHEETS.LETTERS, r, row, LM_COL.PLACES_IDS, placesIds, 'places_mentioned_IDs', SHEETS.PLACES);
-    checkPipeListReference(errors, SHEETS.LETTERS, r, row, LM_COL.ENTITIES_IDS, entityIds, 'political_entities_mentioned_IDs', SHEETS.ENTITIES);
-
-    checkPipeCountMatch(errors, SHEETS.LETTERS, r, row, LM_COL.PEOPLE_NAMES, LM_COL.PEOPLE_IDS, 'people_mentioned_names/IDs');
-    checkPipeCountMatch(errors, SHEETS.LETTERS, r, row, LM_COL.PLACES_NAMES, LM_COL.PLACES_IDS, 'places_mentioned_names/IDs');
-    checkPipeCountMatch(errors, SHEETS.LETTERS, r, row, LM_COL.ENTITIES_NAMES, LM_COL.ENTITIES_IDS, 'political_entities_mentioned_names/IDs');
-
-    const dateVal = row[LM_COL.DATE - 1];
-    if (dateVal && !isValidDateFormat(dateVal)) {
-      errors.push(err(SHEETS.LETTERS, r, LM_COL.DATE, 'date_of_letter - expected format YYYY-MM-DD, found: ' + dateVal));
-    }
-
-    const lang = row[LM_COL.LANGUAGES - 1];
-    if (lang && ALLOWED_LANGUAGES.indexOf(String(lang).trim()) === -1) {
-      errors.push(err(SHEETS.LETTERS, r, LM_COL.LANGUAGES, 'languages - value outside controlled list: ' + lang));
-    }
-
-    // URL validation.
-    checkUrl(errors, SHEETS.LETTERS, r, row, LM_COL.LETTER_URL, 'letter_url');
-    checkUrl(errors, SHEETS.LETTERS, r, row, LM_COL.TRANSCRIPTION, 'transcription');
-    checkUrl(errors, SHEETS.LETTERS, r, row, LM_COL.SCAN, 'scan');
+// Read each source sheet once. Resolve columns from the actual header row.
+function collectValidationIssues(ss) {
+  const issues = [];
+  const tables = {};
+  Object.keys(SHEETS).filter(k => k !== 'REPORT').forEach(k => {
+    tables[k] = readTable(ss, SHEETS[k], issues);
   });
+  const lm = tables.LETTERS;
+  const people = tables.PEOPLE, places = tables.PLACES, entities = tables.ENTITIES;
+  const institutions = tables.INSTITUTIONS;
+  const letterId = column(lm, 'letter_manifestation_ID');
+  const personId = column(people, 'person_ID');
+  const placeId = column(places, 'place_ID');
+  const entityId = column(entities, 'political_entity_ID');
+  const institutionId = column(institutions, 'institution_ID');
+  const letterIds = idSet(lm, letterId), peopleIds = idSet(people, personId);
+  const placesIds = idSet(places, placeId), entityIds = idSet(entities, entityId);
+  const institutionIds = idSet(institutions, institutionId);
+  // Authors/recipients may be individuals or collective agents. If any target
+  // dictionary is unavailable, skip this composite check, not the other rules.
+  const agentIds = [peopleIds, entityIds, institutionIds].every(s => s !== null)
+    ? new Set([...peopleIds, ...entityIds, ...institutionIds]) : null;
 
-  return errors;
+  validateLetters(lm, letterId, agentIds, peopleIds, placesIds, entityIds);
+  validateAuthority(people, personId, 'person_name', 'wikidata_url');
+  validateAuthority(places, placeId, 'place_name', 'wikidata_url');
+  validateAuthority(entities, entityId, 'entity_name', 'wikidata_url');
+  validateAuthority(institutions, institutionId, 'institution_name', 'wikidata_url');
+  validatePeople(people, placesIds);
+  validatePlaces(places);
+  validateEntities(entities, peopleIds);
+  validateInstitutions(institutions, placesIds);
+  validateForms(tables.PEOPLE_FORMS, 'person_ID', letterIds, peopleIds, SHEETS.PEOPLE);
+  validateForms(tables.PLACES_FORMS, 'place_ID', letterIds, placesIds, SHEETS.PLACES);
+  validateForms(tables.ENTITIES_FORMS, 'political_entity_ID', letterIds, entityIds, SHEETS.ENTITIES);
+  validateAggregations(tables.AGGREGATIONS, letterIds);
+  return issues;
 }
 
-// ---------------------------------------------------------------------------
-// AUTHORITY SHEETS: Common ID validation
-// ---------------------------------------------------------------------------
-
-function validateDictionaryIds(ss, sheetName) {
-  const sheet = ss.getSheetByName(sheetName);
-  if (!sheet) return [];
-  const lastRow = sheet.getLastRow();
-  if (lastRow < 2) return [];
-
-  const ids = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
-  const errors = [];
-  const seen = {};
-
-  ids.forEach((rowArr, i) => {
-    const r = i + 2;
-    const id = rowArr[0];
-
-    if (!id || String(id).trim() === '') {
-      errors.push(err(sheetName, r, 1, 'Missing authority ID'));
-      return;
-    }
-    if (seen[id]) {
-      errors.push(err(sheetName, r, 1, 'Duplicate ID (also found in row ' + seen[id] + ')'));
-    }
-    seen[id] = r;
-
-    // Detect inconsistent formats such as place_01 instead of place_1.
-    const m = String(id).match(/^([a-zA-Z]+_)0*(\d+)$/);
-    if (m && String(id) !== (m[1] + m[2])) {
-      errors.push(err(sheetName, r, 1, 'Suspicious ID format (leading zero?): ' + id + ' - expected ' + m[1] + m[2]));
-    }
+function norm(v) { return v === null || v === undefined ? '' : String(v).trim(); }
+function headerKey(v) { return norm(v).toLowerCase(); }
+function present(v) { return norm(v) !== ''; }
+function readTable(ss, name, issues) {
+  const sheet = ss.getSheetByName(name);
+  const t = {name, headers: [], rows: [], index: new Map(), resolved: new Map(), issues, available: false};
+  if (!sheet || sheet.getLastRow() < 1 || sheet.getLastColumn() < 1) {
+    addIssue(t, 1, null, 'STRUCTURE: ' + (!sheet ? 'Required sheet missing' : 'Sheet has no header row'));
+    return t;
+  }
+  const values = sheet.getRange(1, 1, sheet.getLastRow(), sheet.getLastColumn()).getValues();
+  t.available = true;
+  t.headers = values[0];
+  t.rows = values.slice(1);
+  t.headers.forEach((v, i) => {
+    const key = headerKey(v);
+    if (!key) return;
+    if (!t.index.has(key)) t.index.set(key, []);
+    t.index.get(key).push(i);
   });
-
-  return errors;
+  return t;
 }
-
-// ---------------------------------------------------------------------------
-// PEOPLE AUTHORITY TABLE VALIDATION
-// ---------------------------------------------------------------------------
-
-function validatePeopleDetails(ss, placesIds) {
-  const sheet = ss.getSheetByName(SHEETS.PEOPLE);
-  if (!sheet) return [];
-  const lastRow = sheet.getLastRow();
-  if (lastRow < 2) return [];
-
-  const data = sheet.getRange(2, 1, lastRow - 1, sheet.getLastColumn()).getValues();
-  const errors = [];
-
-  data.forEach((row, i) => {
-    const r = i + 2;
-    const name = row[PEOPLE_COL.NAME - 1];
-    if (!name || String(name).trim() === '') {
-      errors.push(err(SHEETS.PEOPLE, r, PEOPLE_COL.NAME, 'Missing person_name'));
-    }
-
-    checkWikidataUrl(errors, SHEETS.PEOPLE, r, row, PEOPLE_COL.WIKIDATA);
-
-    const birth = row[PEOPLE_COL.BIRTHDATE - 1];
-    const death = row[PEOPLE_COL.DEATHDATE - 1];
-    const birthYear = checkPlausibleYear(errors, SHEETS.PEOPLE, r, PEOPLE_COL.BIRTHDATE, birth, 'birthdate');
-    const deathYear = checkPlausibleYear(errors, SHEETS.PEOPLE, r, PEOPLE_COL.DEATHDATE, death, 'deathdate');
-    if (birthYear !== null && deathYear !== null && birthYear > deathYear) {
-      errors.push(err(SHEETS.PEOPLE, r, PEOPLE_COL.DEATHDATE, 'deathdate (' + death + ') earlier than birthdate (' + birth + ')'));
-    }
-
-    checkReference(errors, SHEETS.PEOPLE, r, row, PEOPLE_COL.BIRTHPLACE_ID, placesIds, 'birthplace_id', SHEETS.PLACES);
-    checkReference(errors, SHEETS.PEOPLE, r, row, PEOPLE_COL.DEATHPLACE_ID, placesIds, 'deathplace_id', SHEETS.PLACES);
-  });
-
-  return errors;
+function addIssue(t, r, c, message, expectedHeader) {
+  t.issues.push({sheet: t.name, row: r, col: c === null ? '' : c + 1,
+    colName: c === null ? (expectedHeader || '') : norm(t.headers[c]), message});
 }
-
-// ---------------------------------------------------------------------------
-// PLACES AUTHORITY TABLE VALIDATION
-// ---------------------------------------------------------------------------
-
-function validatePlacesDetails(ss) {
-  const sheet = ss.getSheetByName(SHEETS.PLACES);
-  if (!sheet) return [];
-  const lastRow = sheet.getLastRow();
-  if (lastRow < 2) return [];
-
-  const data = sheet.getRange(2, 1, lastRow - 1, sheet.getLastColumn()).getValues();
-  const errors = [];
-
-  data.forEach((row, i) => {
-    const r = i + 2;
-    const name = row[PLACES_COL.NAME - 1];
-    if (!name || String(name).trim() === '') {
-      errors.push(err(SHEETS.PLACES, r, PLACES_COL.NAME, 'Missing place_name'));
-    }
-
-    checkWikidataUrl(errors, SHEETS.PLACES, r, row, PLACES_COL.WIKIDATA);
-
-    const lat = row[PLACES_COL.LAT - 1];
-    const lon = row[PLACES_COL.LON - 1];
-    if (lat !== '' && lat !== null && (isNaN(lat) || lat < -90 || lat > 90)) {
-      errors.push(err(SHEETS.PLACES, r, PLACES_COL.LAT, 'Latitude outside valid range -90..90: ' + lat));
-    }
-    if (lon !== '' && lon !== null && (isNaN(lon) || lon < -180 || lon > 180)) {
-      errors.push(err(SHEETS.PLACES, r, PLACES_COL.LON, 'Longitude outside valid range -180..180: ' + lon));
-    }
-  });
-
-  return errors;
-}
-
-// ---------------------------------------------------------------------------
-// POLITICAL ENTITIES AUTHORITY TABLE VALIDATION
-// ---------------------------------------------------------------------------
-
-function validateEntitiesDetails(ss, peopleIds) {
-  const sheet = ss.getSheetByName(SHEETS.ENTITIES);
-  if (!sheet) return [];
-  const lastRow = sheet.getLastRow();
-  if (lastRow < 2) return [];
-
-  const data = sheet.getRange(2, 1, lastRow - 1, sheet.getLastColumn()).getValues();
-  const errors = [];
-
-  data.forEach((row, i) => {
-    const r = i + 2;
-    const name = row[ENTITIES_COL.NAME - 1];
-    if (!name || String(name).trim() === '') {
-      errors.push(err(SHEETS.ENTITIES, r, ENTITIES_COL.NAME, 'Missing entity_name'));
-    }
-
-    checkWikidataUrl(errors, SHEETS.ENTITIES, r, row, ENTITIES_COL.WIKIDATA);
-
-    const start = row[ENTITIES_COL.START_DATE - 1];
-    const end = row[ENTITIES_COL.END_DATE - 1];
-    const startYear = checkPlausibleYear(errors, SHEETS.ENTITIES, r, ENTITIES_COL.START_DATE, start, 'start_date');
-    const endYear = checkPlausibleYear(errors, SHEETS.ENTITIES, r, ENTITIES_COL.END_DATE, end, 'end_date');
-    if (startYear !== null && endYear !== null && startYear > endYear) {
-      errors.push(err(SHEETS.ENTITIES, r, ENTITIES_COL.END_DATE, 'end_date (' + end + ') earlier than start_date (' + start + ')'));
-    }
-
-    checkReference(errors, SHEETS.ENTITIES, r, row, ENTITIES_COL.FOUNDER_ID, peopleIds, 'founder_id', SHEETS.PEOPLE);
-    checkReference(errors, SHEETS.ENTITIES, r, row, ENTITIES_COL.SUCCESSOR_ID, peopleIds, 'successor_id', SHEETS.PEOPLE);
-    checkReference(errors, SHEETS.ENTITIES, r, row, ENTITIES_COL.OLD_PERSON_ID, peopleIds, 'old_person_ID', SHEETS.PEOPLE);
-  });
-
-  return errors;
-}
-
-// ---------------------------------------------------------------------------
-// INSTITUTIONS AUTHORITY TABLE VALIDATION
-// ---------------------------------------------------------------------------
-
-function validateInstitutionsDetails(ss, placesIds) {
-  const sheet = ss.getSheetByName(SHEETS.INSTITUTIONS);
-  if (!sheet) return [];
-  const lastRow = sheet.getLastRow();
-  if (lastRow < 2) return [];
-
-  const data = sheet.getRange(2, 1, lastRow - 1, sheet.getLastColumn()).getValues();
-  const errors = [];
-
-  data.forEach((row, i) => {
-    const r = i + 2;
-    const name = row[INSTITUTIONS_COL.NAME - 1];
-    if (!name || String(name).trim() === '') {
-      errors.push(err(SHEETS.INSTITUTIONS, r, INSTITUTIONS_COL.NAME, 'Missing institution_name'));
-    }
-
-    checkWikidataUrl(errors, SHEETS.INSTITUTIONS, r, row, INSTITUTIONS_COL.WIKIDATA);
-    checkReference(errors, SHEETS.INSTITUTIONS, r, row, INSTITUTIONS_COL.LOCATION_ID, placesIds, 'location_ID', SHEETS.PLACES);
-  });
-
-  return errors;
-}
-
-// ---------------------------------------------------------------------------
-// FORMS TABLES VALIDATION (People Forms / Places Forms / Political entities Forms)
-// ---------------------------------------------------------------------------
-
-function validateFormsSheet(ss, sheetName, targetIds, targetSheetName, idColIndex) {
-  const sheet = ss.getSheetByName(sheetName);
-  if (!sheet) return [];
-  const lastRow = sheet.getLastRow();
-  if (lastRow < 2) return [];
-
-  const letterIds = getIdSet(ss, SHEETS.LETTERS, 1);
-  const data = sheet.getRange(2, 1, lastRow - 1, Math.max(idColIndex, 4)).getValues();
-  const errors = [];
-
-  data.forEach((row, i) => {
-    const r = i + 2;
-    const letterId = row[0];
-    const targetId = row[idColIndex - 1];
-
-    if (letterId && String(letterId).trim() !== '' && !letterIds.has(String(letterId).trim())) {
-      errors.push(err(sheetName, r, 1, 'letter_manifestation_ID = "' + letterId + '" does not exist in ' + SHEETS.LETTERS));
-    }
-    if (targetId && String(targetId).trim() !== '' && !targetIds.has(String(targetId).trim())) {
-      errors.push(err(sheetName, r, idColIndex, 'ID = "' + targetId + '" does not exist in ' + targetSheetName));
-    }
-  });
-
-  return errors;
-}
-
-// ---------------------------------------------------------------------------
-// HELPER FUNCTIONS
-// ---------------------------------------------------------------------------
-
-function getIdSet(ss, sheetName, col) {
-  const sheet = ss.getSheetByName(sheetName);
-  const set = new Set();
-  if (!sheet) return set;
-  const lastRow = sheet.getLastRow();
-  if (lastRow < 2) return set;
-  const values = sheet.getRange(2, col, lastRow - 1, 1).getValues();
-  values.forEach(r => {
-    const v = r[0];
-    if (v !== '' && v !== null) set.add(String(v).trim());
-  });
-  return set;
-}
-
-function checkReference(errors, sheetName, r, row, colIndex, idSet, label, targetSheetName) {
-  const val = row[colIndex - 1];
-  if (!val || String(val).trim() === '') return;
-  if (!idSet.has(String(val).trim())) {
-    errors.push(err(sheetName, r, colIndex, label + ' = "' + val + '" does not exist in ' + targetSheetName));
-  }
-}
-
-function checkPipeListReference(errors, sheetName, r, row, colIndex, idSet, label, targetSheetName) {
-  const val = row[colIndex - 1];
-  if (!val || String(val).trim() === '') return;
-  const parts = String(val).split('|').map(s => s.trim()).filter(s => s !== '');
-  const missing = parts.filter(p => !idSet.has(p));
-  if (missing.length > 0) {
-    errors.push(err(sheetName, r, colIndex, label + ' contains IDs not found in ' + targetSheetName + ': ' + missing.join(', ')));
-  }
-}
-
-function checkPipeCountMatch(errors, sheetName, r, row, namesCol, idsCol, label) {
-  const namesVal = row[namesCol - 1];
-  const idsVal = row[idsCol - 1];
-  if ((!namesVal || String(namesVal).trim() === '') && (!idsVal || String(idsVal).trim() === '')) return;
-
-  const countNames = String(namesVal || '').split('|').map(s => s.trim()).filter(s => s !== '').length;
-  const countIds = String(idsVal || '').split('|').map(s => s.trim()).filter(s => s !== '').length;
-
-  if (countNames !== countIds) {
-    errors.push(err(sheetName, r, namesCol, label + ' - number mismatch (names: ' + countNames + ', IDs: ' + countIds + ')'));
-  }
-}
-
-function checkUrl(errors, sheetName, r, row, colIndex, label) {
-  const val = row[colIndex - 1];
-  if (!val || String(val).trim() === '') return;
-  if (!URL_REGEX.test(String(val).trim())) {
-    errors.push(err(sheetName, r, colIndex, label + ' does not appear to be a valid URL: ' + val));
-  }
-}
-
-function checkWikidataUrl(errors, sheetName, r, row, colIndex) {
-  const val = row[colIndex - 1];
-  if (!val || String(val).trim() === '') return;
-  if (!WIKIDATA_REGEX.test(String(val).trim())) {
-    errors.push(err(sheetName, r, colIndex, 'wikidata_url has unexpected format (expected https://www.wikidata.org/wiki/Q...): ' + val));
-  }
-}
-
-function checkPlausibleYear(errors, sheetName, r, colIndex, value, label) {
-  if (!value || String(value).trim() === '') return null;
-  const s = String(value).trim();
-
-  if (!/\d/.test(s)) {
-    errors.push(err(sheetName, r, colIndex, label + ' - the value contains no digits: ' + s));
-    return null;
-  }
-
-  if (!DATE_TEXT_REGEX.test(s)) {
-    errors.push(err(sheetName, r, colIndex, label + ' - value contains invalid characters: ' + s));
-    return null;
-  }
-
-  const fullYearMatch = s.match(/\b(\d{4})\b/);
-  if (fullYearMatch) {
-    const year = parseInt(fullYearMatch[1], 10);
-    if (year < PLAUSIBLE_YEAR_MIN || year > PLAUSIBLE_YEAR_MAX) {
-      errors.push(err(sheetName, r, colIndex, label + ' - rok ' + year + ' outside the likely range ' + PLAUSIBLE_YEAR_MIN + '-' + PLAUSIBLE_YEAR_MAX));
-      return null;
-    }
-    return year;
-  }
-
-  // Krotszy zapis roku (2-3 cyfry) lub brak wyraznego roku - format
-  // zaakceptowany, ale nie da sie z niego bezpiecznie wyciagnac liczby
-  // do dalszego porownania chronologicznego.
-  return null;
-}
-
-/**
- * Performs formal date format validation.
- * The project allows incomplete dates:
- * YYYY-00-00
- * where "00" means unknown month/day.
- * The function validates only the format.
- * It does not create a Date object or check
- * calendar correctness.
- */
-function isValidDateFormat(value) {
-  if (Object.prototype.toString.call(value) === '[object Date]') {
-    // Native spreadsheet date values are accepted.
-    return true;
-  }
-  const s = String(value).trim();
-  return DATE_REGEX.test(s);
-}
-
-function err(sheetName, row, col, message) {
-  return { sheet: sheetName, row: row, col: col, colName: getColumnName(sheetName, col), message: message };
-}
-
-/**
- * Returns the column header name from row 1.
- * Headers are loaded once per sheet and cached
- * during a single validation execution.
- */
-function getColumnName(sheetName, colIndex) {
-  if (!HEADER_CACHE[sheetName]) {
-    const sheet = ACTIVE_SS ? ACTIVE_SS.getSheetByName(sheetName) : null;
-    HEADER_CACHE[sheetName] = sheet
-      ? sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0]
-      : [];
-  }
-  const headers = HEADER_CACHE[sheetName];
-  const value = headers[colIndex - 1];
-  return (value === undefined || value === null) ? '' : String(value);
-}
-
-// ---------------------------------------------------------------------------
-// VALIDATION REPORT GENERATION
-// ---------------------------------------------------------------------------
-
-function writeReport(ss, errors) {
-  let report = ss.getSheetByName(SHEETS.REPORT);
-  if (!report) {
-    report = ss.insertSheet(SHEETS.REPORT, ss.getNumSheets());
+function column(t, name) {
+  if (!t.available) return null;
+  const key = headerKey(name);
+  if (t.resolved.has(key)) return t.resolved.get(key);
+  const hits = t.index.get(key) || [];
+  let c = null;
+  if (hits.length === 1) c = hits[0];
+  else if (hits.length === 0) addIssue(t, 1, null, 'STRUCTURE: Required header missing: ' + name, name);
+  else if (t.name === SHEETS.LETTERS && key === 'document_type' && hits.length === 2 && hits[0] === 1 && hits[1] === 3) {
+    // Legacy OPUS layout: B = entry type, D = medium type.
+    c = 3;
   } else {
-    report.clearContents();
-    report.clearFormats();
+    addIssue(t, 1, hits[0], 'STRUCTURE: Ambiguous header ' + name + ' at columns ' + hits.map(i => i + 1).join(', ') + '; dependent checks skipped.');
   }
+  t.resolved.set(key, c);
+  return c;
+}
+function value(row, c) { return c === null ? '' : row[c]; }
+function activeRows(t, fn, excluded) {
+  const ignored = new Set((excluded || []).map(headerKey));
+  t.rows.forEach((row, i) => {
+    // Ignore empty rows and formulas returning empty strings. In the main
+    // table, workflow fields alone do not turn an otherwise empty row into a record.
+    if (!row.some((v, c) => !ignored.has(headerKey(t.headers[c])) && present(v))) return;
+    fn(row, i + 2);
+  });
+}
+function idSet(t, c) {
+  if (!t.available || c === null) return null;
+  return new Set(t.rows.map(row => norm(value(row, c))).filter(Boolean));
+}
+function checkUniqueId(t, row, r, c, seen, label, checkLeadingZeros) {
+  if (c === null) return;
+  const id = norm(value(row, c));
+  if (!id) { addIssue(t, r, c, 'Missing ' + label); return; }
+  if (seen.has(id)) addIssue(t, r, c, 'Duplicate ID (also found in row ' + seen.get(id) + ')');
+  else seen.set(id, r);
+  if (checkLeadingZeros && /^[A-Za-z]+_0+\d+$/.test(id)) {
+    addIssue(t, r, c, 'Suspicious ID format (leading zero): ' + id);
+  }
+}
+function parts(v) { return norm(v).split('|').map(s => s.trim()).filter(Boolean); }
+function checkReference(t, row, r, c, target, targetName, multi) {
+  if (c === null || !present(value(row, c))) return;
+  const raw = norm(value(row, c));
+  const ids = multi ? parts(raw) : [raw];
+  if (multi && raw.split('|').some(x => !x.trim())) addIssue(t, r, c, 'Empty item in pipe-separated ID list');
+  if (target === null) return;
+  const missing = [...new Set(ids.filter(id => !target.has(id)))];
+  if (missing.length) addIssue(t, r, c, 'ID(s) not found in ' + targetName + ': ' + missing.join(', '));
+}
+function checkPair(t, row, r, nc, ic) {
+  if (nc === null || ic === null) return;
+  const names = parts(value(row, nc)), ids = parts(value(row, ic));
+  if (names.length !== ids.length) addIssue(t, r, nc,
+    'WARNING: Name/ID count mismatch (names: ' + names.length + ', IDs: ' + ids.length + ')');
+}
+function checkControlled(t, row, r, c, allowed, multi) {
+  if (c === null || !present(value(row, c))) return;
+  const raw = norm(value(row, c));
+  const vals = multi ? parts(raw) : [raw];
+  if (multi && raw.split('|').some(x => !x.trim())) addIssue(t, r, c, 'Empty item in pipe-separated list');
+  const bad = vals.filter(v => !allowed.includes(v));
+  if (bad.length) addIssue(t, r, c, 'Value(s) outside controlled list: ' + bad.join(', '));
+}
+function isDate(v) { return Object.prototype.toString.call(v) === '[object Date]'; }
+function validLetterDate(v) {
+  if (isDate(v)) return Number.isFinite(v.getTime()) && v.getFullYear() >= 1;
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(norm(v));
+  if (!m) return false;
+  const y = Number(m[1]), month = Number(m[2]), day = Number(m[3]);
+  if (y < 1 || month > 12 || day > 31) return false;
+  if (month === 0) return day === 0;
+  if (day === 0) return true;
+  const leap = y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0);
+  return day <= [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+}
+function validateLetters(t, id, agents, people, places, entities) {
+  if (!t.available) return;
+  const date = column(t, 'date_of_letter'), lang = column(t, 'languages');
+  const medium = column(t, 'document_type');
+  const certs = ['date_of_letter_certainty','author_certainty','recipient_certainty',
+    'origin_place_certainty','destination_place_certainty'].map(h => column(t, h));
+  const relations = [
+    ['author_name','author_ID',agents,'People / Political entities / Institutions',true],
+    ['recipient_name','recipient_ID',agents,'People / Political entities / Institutions',true],
+    ['origin_place_name','origin_place_ID',places,SHEETS.PLACES,false],
+    ['destination_place_name','destination_place_ID',places,SHEETS.PLACES,false],
+    ['people_mentioned_names','people_mentioned_IDs',people,SHEETS.PEOPLE,true],
+    ['political_entities_mentioned_names','political_entities_mentioned_IDs',entities,SHEETS.ENTITIES,true],
+    ['places_mentioned_names','places_mentioned_IDs',places,SHEETS.PLACES,true]
+  ].map(a => [column(t,a[0]),column(t,a[1]),a[2],a[3],a[4]]);
+  const seen = new Map();
+  activeRows(t, (row,r) => {
+    checkUniqueId(t,row,r,id,seen,'letter_manifestation_ID',false);
+    relations.forEach(([nc,ic,target,name,multi]) => {
+      checkReference(t,row,r,ic,target,name,multi);
+      checkPair(t,row,r,nc,ic);
+    });
+    const d = value(row,date);
+    if (date !== null && present(d) && !validLetterDate(d)) {
+      addIssue(t,r,date,'Invalid date_of_letter; expected YYYY-MM-DD (00 for unknown month/day): ' + norm(d));
+    }
+    checkControlled(t,row,r,lang,ALLOWED_LANGUAGES,true);
+    checkControlled(t,row,r,medium,ALLOWED_DOCUMENT_TYPES,false);
+    certs.forEach(c => checkControlled(t,row,r,c,ALLOWED_CERTAINTY,false));
+  }, LM_EXCLUDED);
+}
 
-  // Move report sheet to the last position.
+function validateAuthority(t, id, nameHeader, wikidataHeader) {
+  if (!t.available) return;
+  const name = column(t,nameHeader), wiki = column(t,wikidataHeader), seen = new Map();
+  activeRows(t,(row,r) => {
+    checkUniqueId(t,row,r,id,seen,'authority ID',true);
+    if (name !== null && !present(value(row,name))) addIssue(t,r,name,'Missing ' + nameHeader);
+    if (wiki !== null && present(value(row,wiki)) && !WIKIDATA_REGEX.test(norm(value(row,wiki))))
+      addIssue(t,r,wiki,'wikidata_url has unexpected format (expected https://www.wikidata.org/wiki/Q...)');
+  });
+}
+function plausibleYear(t,row,r,c) {
+  const v = value(row,c);
+  if (c === null || !present(v)) return null;
+  const s = norm(v);
+  let y = null;
+  if (isDate(v)) {
+    if (!Number.isFinite(v.getTime())) { addIssue(t,r,c,'Invalid date'); return null; }
+    y = v.getFullYear();
+  } else {
+    if (!/\d/.test(s) || !DATE_TEXT_REGEX.test(s)) { addIssue(t,r,c,'Unexpected date text: ' + s); return null; }
+    const years = s.match(/\b\d{4}\b/g) || [];
+    // Do not infer one year for ambiguous ranges or uncertain dates.
+    if (years.length === 1) y = Number(years[0]);
+    else if (years.length > 1) {
+      years.forEach(x => { if (+x < PLAUSIBLE_YEAR_MIN || +x > PLAUSIBLE_YEAR_MAX) addIssue(t,r,c,'Year outside plausible range: ' + x); });
+    }
+  }
+  if (y !== null && (y < PLAUSIBLE_YEAR_MIN || y > PLAUSIBLE_YEAR_MAX)) {
+    addIssue(t,r,c,'Year outside plausible range ' + PLAUSIBLE_YEAR_MIN + '–' + PLAUSIBLE_YEAR_MAX + ': ' + y);
+    return null;
+  }
+  return y;
+}
+function checkChronology(t,row,r,a,b) {
+  const start = plausibleYear(t,row,r,a), end = plausibleYear(t,row,r,b);
+  if (start !== null && end !== null && start > end) addIssue(t,r,b,'End/death year earlier than start/birth year');
+}
+function validatePeople(t, places) {
+  if (!t.available) return;
+  const birth = column(t,'birthdate'), death = column(t,'deathdate');
+  const bp = column(t,'birthplace_id'), dp = column(t,'deathplace_id');
+  activeRows(t,(row,r) => {
+    checkChronology(t,row,r,birth,death);
+    checkReference(t,row,r,bp,places,SHEETS.PLACES,false);
+    checkReference(t,row,r,dp,places,SHEETS.PLACES,false);
+  });
+}
+function validatePlaces(t) {
+  if (!t.available) return;
+  const lat = column(t,'latitude'), lon = column(t,'longitude');
+  activeRows(t,(row,r) => {
+    [[lat,90,'Latitude'],[lon,180,'Longitude']].forEach(([c,max,label]) => {
+      const v = value(row,c);
+      if (c !== null && present(v) && (typeof v === 'boolean' || !Number.isFinite(Number(norm(v))) || Math.abs(Number(norm(v))) > max))
+        addIssue(t,r,c,label + ' outside valid range -' + max + '..' + max + ': ' + norm(v));
+    });
+  });
+}
+function validateEntities(t, people) {
+  if (!t.available) return;
+  const start = column(t,'start_date'), end = column(t,'end_date');
+  const refs = ['founder_id','successor_id','old_person_ID'].map(h => column(t,h));
+  activeRows(t,(row,r) => {
+    checkChronology(t,row,r,start,end);
+    refs.forEach(c => checkReference(t,row,r,c,people,SHEETS.PEOPLE,false));
+  });
+}
+function validateInstitutions(t, places) {
+  if (!t.available) return;
+  const c = column(t,'location_ID');
+  activeRows(t,(row,r) => checkReference(t,row,r,c,places,SHEETS.PLACES,false));
+}
+function validateForms(t, targetHeader, letters, target, targetName) {
+  if (!t.available) return;
+  const lc = column(t,'letter_manifestation_ID'), tc = column(t,targetHeader);
+  activeRows(t,(row,r) => {
+    if (lc !== null && !present(value(row,lc))) addIssue(t,r,lc,'WARNING: Missing letter_manifestation_ID');
+    if (tc !== null && !present(value(row,tc))) addIssue(t,r,tc,'WARNING: Missing ' + targetHeader);
+    checkReference(t,row,r,lc,letters,SHEETS.LETTERS,false);
+    checkReference(t,row,r,tc,target,targetName,false);
+  });
+}
+function validateAggregations(t, letters) {
+  if (!t.available) return;
+  const ac = column(t,'letter_aggregation_id'), lc = column(t,'letter_manifestation_ID');
+  const seen = new Map();
+  activeRows(t,(row,r) => {
+    const a = norm(value(row,ac)), l = norm(value(row,lc));
+    if (ac !== null && !a) addIssue(t,r,ac,'Missing letter_aggregation_id');
+    if (lc !== null && !l) addIssue(t,r,lc,'Missing letter_manifestation_ID');
+    checkReference(t,row,r,lc,letters,SHEETS.LETTERS,false);
+    if (ac !== null && lc !== null && a && l) {
+      const key = JSON.stringify([a,l]);
+      if (seen.has(key)) addIssue(t,r,lc,'Duplicate aggregation/manifestation pair (also found in row ' + seen.get(key) + ')');
+      else seen.set(key,r);
+    }
+  });
+}
+
+function writeReport(ss, issues) {
+  let report = ss.getSheetByName(SHEETS.REPORT);
+  if (!report) report = ss.insertSheet(SHEETS.REPORT);
+  // Expand before writing; Google Sheets new sheets often start with 1000 rows.
+  const requiredRows = issues.length + 1, requiredCols = 6;
+  if (report.getMaxRows() < requiredRows) report.insertRowsAfter(report.getMaxRows(),requiredRows-report.getMaxRows());
+  if (report.getMaxColumns() < requiredCols) report.insertColumnsAfter(report.getMaxColumns(),requiredCols-report.getMaxColumns());
+  report.clearContents();
+  report.clearFormats();
+  const headers = ['Sheet','Row','Column number','Column name','Problem description','Validation date'];
+  const now = new Date();
+  // Escape strings beginning with '=' so source-derived text cannot become a formula.
+  const safe = v => typeof v === 'string' && v.startsWith('=') ? "'" + v : v;
+  const rows = [headers].concat(issues.map(e => [e.sheet,e.row,e.col,e.colName,e.message,now].map(safe)));
+  // Batch writes for large reports.
+  for (let i=0;i<rows.length;i+=5000) {
+    const chunk = rows.slice(i,i+5000);
+    report.getRange(i+1,1,chunk.length,requiredCols).setValues(chunk);
+  }
+  report.getRange(1,1,1,requiredCols).setFontWeight('bold');
+  report.setFrozenRows(1);
+  report.autoResizeColumns(1,requiredCols);
+  if (issues.length) report.getRange(2,6,issues.length,1).setNumberFormat('yyyy-mm-dd hh:mm:ss');
   ss.setActiveSheet(report);
   ss.moveActiveSheet(ss.getNumSheets());
-
-  const headerRow = ['Sheet', 'Row', 'Column number', 'Column name', 'Problem description', 'Validation date'];
-  report.getRange(1, 1, 1, headerRow.length).setValues([headerRow]);
-  report.getRange(1, 1, 1, headerRow.length).setFontWeight('bold');
-
-  const now = new Date();
-  if (errors.length > 0) {
-    const rows = errors.map(e => [e.sheet, e.row, e.col, e.colName, e.message, now]);
-    report.getRange(2, 1, rows.length, headerRow.length).setValues(rows);
-  }
-  report.autoResizeColumns(1, headerRow.length);
 }
